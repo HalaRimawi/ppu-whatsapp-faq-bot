@@ -1,0 +1,12 @@
+test_arabic_retrieval (test_app.TestBot.test_arabic_retrieval) ... ok
+test_database (test_app.TestBot.test_database) ... ok
+test_meta_outgoing_payload (test_app.TestBot.test_meta_outgoing_payload) ... ok
+test_meta_post (test_app.TestBot.test_meta_post) ... ok
+test_meta_status_event (test_app.TestBot.test_meta_status_event) ... ok
+test_meta_verification (test_app.TestBot.test_meta_verification) ... ok
+test_twilio_signed_form_xml (test_app.TestBot.test_twilio_signed_form_xml) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.224s
+
+OK
