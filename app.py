@@ -1,4 +1,4 @@
-"""Assignment 16: Meta Cloud API (video) and Twilio TwiML (textbook)."""
+"""Assignment 16: WhatsApp FAQ bot using Vonage, Meta, or Twilio."""
 from contextlib import asynccontextmanager
 import hashlib
 import hmac
@@ -40,7 +40,8 @@ app = FastAPI(title="PPU WhatsApp FAQ Bot", version="1.0", lifespan=lifespan)
 def home():
     return {"project": "Assignment 16 — PPU WhatsApp FAQ Bot",
             "database": "SQLite", "search": "Whoosh", "meta_webhook": "/webhook",
-            "twilio_webhook": "/whatsapp-webhook", "health": "/health",
+            "twilio_webhook": "/whatsapp-webhook", "vonage_webhook": "/vonage/inbound",
+            "health": "/health",
             "faq_list": "/faqs", "local_test": "/docs"}
 
 
@@ -49,6 +50,7 @@ def health():
     config = meta_settings()
     return {"status": "ok", "database": "SQLite", "faq_count": app.state.count,
             "search": "Whoosh", "meta_configured": all(config.values()),
+            "vonage_configured": all(vonage_settings().values()),
             "twilio_configured": bool(os.getenv("TWILIO_AUTH_TOKEN") and
                                       os.getenv("TWILIO_WEBHOOK_URL"))}
 
@@ -158,3 +160,105 @@ async def receive_twilio(request: Request, Body: str = Form(...), From: str = Fo
     twiml = MessagingResponse()
     twiml.message(reply_to(Body, app.state.index))
     return Response(str(twiml), media_type="application/xml")
+
+
+
+# Vonage Messages API Sandbox (v1)
+VONAGE_SANDBOX_URL = "https://messages-sandbox.nexmo.com/v1/messages"
+
+
+def vonage_settings():
+    return {name: os.getenv(name, "").strip() for name in (
+        "VONAGE_API_KEY", "VONAGE_API_SECRET", "VONAGE_SANDBOX_NUMBER",
+        "VONAGE_ALLOWED_NUMBER", "VONAGE_WEBHOOK_TOKEN")}
+
+
+def digits(number):
+    """Normalize a phone number without exposing it in logs."""
+    return "".join(c for c in str(number) if c.isascii() and c.isdigit())
+
+
+def check_vonage_token(request, config):
+    # This private callback token protects the demo sandbox endpoints.
+    # Keep it in Render and the Vonage dashboard, never the repository.
+    if not all(config.values()):
+        raise HTTPException(503, "Vonage configuration incomplete")
+    if not hmac.compare_digest(request.query_params.get("token", ""),
+                               config["VONAGE_WEBHOOK_TOKEN"]):
+        raise HTTPException(403, "Invalid callback token")
+
+
+async def send_vonage_message(to, answer, config):
+    """Send a text reply through the free Sandbox endpoint, not production."""
+    payload = {
+        "channel": "whatsapp",
+        "message_type": "text",
+        "to": digits(to),
+        "from": digits(config["VONAGE_SANDBOX_NUMBER"]),
+        "text": answer,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(
+                VONAGE_SANDBOX_URL,
+                auth=(config["VONAGE_API_KEY"], config["VONAGE_API_SECRET"]),
+                headers={"Accept": "application/json"},
+                json=payload,
+            )
+    except httpx.HTTPError:
+        logger.error("Vonage Sandbox network error")
+        raise HTTPException(502, "Vonage network error")
+    if not 200 <= response.status_code < 300:
+        logger.error("Vonage Sandbox API error: HTTP %s", response.status_code)
+        raise HTTPException(502, "Vonage send failed; inspect Render logs")
+    logger.info("Vonage Sandbox accepted outgoing WhatsApp reply")
+
+
+@app.post("/vonage/inbound")
+async def receive_vonage(request: Request):
+    config = vonage_settings()
+    check_vonage_token(request, config)
+    try:
+        data = await request.json()
+    except ValueError:
+        raise HTTPException(400, "Invalid JSON")
+    if not isinstance(data, dict) or data.get("channel") != "whatsapp":
+        return {"status": "ignored"}
+    # Only the one explicitly authorized test phone may receive replies.
+    sender = digits(data.get("from", ""))
+    recipient = digits(data.get("to", ""))
+    if (not sender or sender != digits(config["VONAGE_ALLOWED_NUMBER"])
+            or recipient != digits(config["VONAGE_SANDBOX_NUMBER"])):
+        return {"status": "ignored"}
+    message_id = data.get("message_uuid")
+    if not isinstance(message_id, str) or not message_id:
+        raise HTTPException(400, "Missing message_uuid")
+    event_key = "vonage:" + message_id
+    if event_key in app.state.seen:
+        return {"status": "duplicate"}
+    question = data.get("text")
+    answer = (reply_to(question, app.state.index)
+              if data.get("message_type") == "text" and isinstance(question, str)
+              else "من فضلك أرسل سؤالك كرسالة نصية.")
+    logger.info("Vonage inbound WhatsApp message received; FAQ lookup completed")
+    await send_vonage_message(sender, answer, config)
+    if len(app.state.seen) >= 2000:
+        app.state.seen.clear()
+    app.state.seen.add(event_key)
+    return {"status": "ok"}
+
+
+@app.post("/vonage/status")
+async def vonage_status(request: Request):
+    config = vonage_settings()
+    check_vonage_token(request, config)
+    try:
+        event = await request.json()
+    except ValueError:
+        raise HTTPException(400, "Invalid JSON")
+    if isinstance(event, dict):
+        # Do not log the message body, recipient's number or credentials.
+        status = event.get("status")
+        if status in ("submitted", "delivered", "read", "rejected", "failed", "undeliverable"):
+            logger.info("Vonage WhatsApp delivery status: %s", status)
+    return {"status": "ok"}
