@@ -40,7 +40,7 @@ app = FastAPI(title="PPU WhatsApp FAQ Bot", version="1.0", lifespan=lifespan)
 def home():
     return {"project": "Assignment 16 — PPU WhatsApp FAQ Bot",
             "database": "SQLite", "search": "Whoosh", "meta_webhook": "/webhook",
-            "twilio_webhook": "/whatsapp-webhook", "vonage_webhook": "/vonage/inbound",
+            "twilio_webhook": "/whatsapp-webhook", "vonage_webhook": "/vonage/inbound/{token}",
             "health": "/health",
             "faq_list": "/faqs", "local_test": "/docs"}
 
@@ -178,13 +178,13 @@ def digits(number):
     return "".join(c for c in str(number) if c.isascii() and c.isdigit())
 
 
-def check_vonage_token(request, config):
+def check_vonage_token(token: str, config):
     # This private callback token protects the demo sandbox endpoints.
     # Keep it in Render and the Vonage dashboard, never the repository.
     if not all(config.values()):
         raise HTTPException(503, "Vonage configuration incomplete")
-    if not hmac.compare_digest(request.query_params.get("token", ""),
-                               config["VONAGE_WEBHOOK_TOKEN"]):
+    if not hmac.compare_digest(token.encode("utf-8"),
+                               config["VONAGE_WEBHOOK_TOKEN"].encode("utf-8")):
         raise HTTPException(403, "Invalid callback token")
 
 
@@ -214,10 +214,16 @@ async def send_vonage_message(to, answer, config):
     logger.info("Vonage Sandbox accepted outgoing WhatsApp reply")
 
 
-@app.post("/vonage/inbound")
-async def receive_vonage(request: Request):
+@app.post("/vonage/inbound", include_in_schema=False)
+@app.post("/vonage/status", include_in_schema=False)
+async def vonage_missing_token():
+    raise HTTPException(403, "Missing callback token")
+
+
+@app.post("/vonage/inbound/{token}", include_in_schema=False)
+async def receive_vonage(token: str, request: Request):
     config = vonage_settings()
-    check_vonage_token(request, config)
+    check_vonage_token(token, config)
     try:
         data = await request.json()
     except ValueError:
@@ -248,10 +254,10 @@ async def receive_vonage(request: Request):
     return {"status": "ok"}
 
 
-@app.post("/vonage/status")
-async def vonage_status(request: Request):
+@app.post("/vonage/status/{token}", include_in_schema=False)
+async def vonage_status(token: str, request: Request):
     config = vonage_settings()
-    check_vonage_token(request, config)
+    check_vonage_token(token, config)
     try:
         event = await request.json()
     except ValueError:
